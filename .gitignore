@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.ipynb_checkpoints/
+
+# Data, weights, checkpoints
+data/
+*.pth
+*.pt
+*.safetensors
+*.bin
+*.ckpt
+gpt2/
+checkpoints/
+wandb/
+runs/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
+
+# Secrets
+.env
+.env.*

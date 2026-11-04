@@ -1,0 +1,7 @@
+torch>=2.3
+tiktoken>=0.7
+numpy>=1.26
+pandas>=2.2
+matplotlib>=3.8
+tqdm>=4.66
+jupyterlab>=4.2
