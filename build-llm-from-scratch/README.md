@@ -15,3 +15,9 @@ Working through Sebastian Raschka's book chapter by chapter. Reference code: htt
 | E | Parameter-efficient fine-tuning with LoRA | ☐ |
 
 See [NOTES.md](NOTES.md) for questions and extension ideas.
+
+## Layout
+
+- `llm/` — reusable package, filled in chapter by chapter (`pip install -e .` via the repo's `requirements.txt`).
+- `chXX-*/notebook.ipynb` — type-along exploration while reading.
+- `chXX-*/from_memory.py` — end-of-chapter rebuild of the core idea, book closed.
