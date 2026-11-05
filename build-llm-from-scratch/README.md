@@ -18,6 +18,11 @@ See [NOTES.md](NOTES.md) for questions and extension ideas.
 
 ## Layout
 
+Workflow details: [CLAUDE.md](CLAUDE.md).
+
 - `llm/` — reusable package, filled in chapter by chapter (`pip install -e .` via the repo's `requirements.txt`).
-- `chXX-*/notebook.ipynb` — type-along exploration while reading.
-- `chXX-*/from_memory.py` — end-of-chapter rebuild of the core idea, book closed.
+- `tests/` — invariant tests for `llm/` (`pytest tests`).
+- `chXX-*/notebook.ipynb` — the book's code. Run it and predict the outputs; don't hand-type it.
+- `chXX-*/experiments.ipynb` — "what if" experiments: predict, then run, then write a takeaway.
+- `chXX-*/from_memory.md` — end-of-chapter concept recall, book closed (graded by Claude).
+- `ch03`–`ch05/from_memory.py` — hand-written core only: attention, transformer block, training loop.
