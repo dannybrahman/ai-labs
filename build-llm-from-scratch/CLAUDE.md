@@ -16,9 +16,10 @@ Reference code: https://github.com/rasbt/LLMs-from-scratch
 
 1. Read the chapter, focusing on concepts. Write 3–5 questions in `NOTES.md`.
 2. Run `notebook.ipynb`, predicting outputs first.
-3. Work through `experiments.ipynb`.
+3. Claude implements the chapter's module in `llm/` with tests in `tests/` and writes
+   `experiments.ipynb`, which imports the module. The learner works through the experiments.
 4. Write `from_memory.md` with the book closed. Then ask Claude to grade it.
-5. Claude implements the chapter's module in `llm/` with tests in `tests/`. The learner reviews it.
+5. The learner reviews the `llm/` code and must be able to explain every line.
 6. Log surprises and gaps in `NOTES.md` and tick the chapter in `README.md`.
 
 ## Claude specifics
