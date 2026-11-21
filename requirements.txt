@@ -8,7 +8,7 @@ jupyterlab>=4.2
 pytest>=8.0
 -e ./build-llm-from-scratch
 
-# build-ai-agent-from-scratch (heavier deps like chromadb, mcp, e2b get added in their chapter)
+# build-ai-agent-from-scratch (heavier deps like chromadb and e2b get added in their chapter)
 openai>=1.50
 anthropic>=0.40
 pydantic>=2.7
