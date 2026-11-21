@@ -7,3 +7,14 @@ tqdm>=4.66
 jupyterlab>=4.2
 pytest>=8.0
 -e ./build-llm-from-scratch
+
+# build-ai-agent-from-scratch (heavier deps like chromadb, mcp, e2b get added in their chapter)
+openai>=1.50
+anthropic>=0.40
+pydantic>=2.7
+python-dotenv>=1.0
+litellm>=1.50          # ch02+: one API across providers
+datasets>=2.0          # ch02: GAIA benchmark
+tavily-python>=0.5     # ch03+: web search tool
+mcp>=1.9,<2            # ch03+: book uses FastMCP (renamed in mcp 2.x)
+-e ./build-ai-agent-from-scratch
