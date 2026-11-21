@@ -1,0 +1,173 @@
+"""GAIA Level 1 baseline: how far does a bare LLM get with *no* tools? (Listings 2.10–2.17)
+
+This is the "before" picture. The rest of the book adds tools, a ReAct loop, memory, etc.
+and re-runs the same benchmark, so this file's numbers are the baseline everything else beats.
+
+Kept close to the book's `scratch_agents/eval/gaia.py`.
+ch04 adds `evaluate_gaia_agent_single`: the same problems, but solved by the ReAct Agent with tools.
+"""
+
+import asyncio
+
+from litellm import acompletion
+from pydantic import BaseModel
+from tqdm.asyncio import tqdm_asyncio
+
+
+class GaiaOutput(BaseModel):
+    """Structured answer. `is_solvable` makes the model say "I can't" instead of guessing,
+    so we can tell 'wrong answer' apart from 'knew it lacked a capability' (e.g. needs web/files)."""
+
+    is_solvable: bool
+    unsolvable_reason: str = ""
+    final_answer: str = ""
+
+
+# The official GAIA answer-format rules: scoring is exact match, so formatting is part of the task.
+gaia_prompt = """You are a general AI assistant. I will ask you a question.
+First, determine if you can solve this problem with your current capabilities and set "is_solvable" accordingly.
+If you can solve it, set "is_solvable" to true and provide your answer in "final_answer".
+If you cannot solve it, set "is_solvable" to false and explain why in "unsolvable_reason".
+Your final answer should be a number OR as few words as possible OR a comma-separated list of numbers and/or strings.
+If you are asked for a number, don't use a comma to write your number neither use units such as $ or percent sign unless specified otherwise.
+If you are asked for a string, don't use articles, neither abbreviations (e.g., for cities), and write the digits in plain text unless specified otherwise.
+If you are asked for a comma-separated list, apply the above rules depending on whether the element is a number or a string."""
+
+# Each provider has its own rate limits, so each gets its own concurrency cap.
+PROVIDER_SEMAPHORES = {
+    "openai": asyncio.Semaphore(30),
+    "anthropic": asyncio.Semaphore(10),
+}
+
+
+def get_provider(model: str) -> str:
+    """LiteLLM routes by prefix: 'anthropic/...' goes to Anthropic, bare names default to OpenAI."""
+    return "anthropic" if model.startswith("anthropic/") else "openai"
+
+
+def is_correct(prediction: str | None, answer: str) -> bool:
+    """Exact match after trimming and lowercasing. Strict on purpose (that's GAIA's metric),
+    so '1,000' vs '1000' or 'Paris.' vs 'Paris' count as wrong."""
+    if prediction is None:
+        return False
+    return prediction.strip().lower() == answer.strip().lower()
+
+
+async def solve_problem(model: str, question: str) -> GaiaOutput:
+    """One LLM call, no tools. A refusal or empty content becomes 'unsolvable' rather than a crash."""
+    provider = get_provider(model)
+
+    async with PROVIDER_SEMAPHORES[provider]:
+        response = await acompletion(
+            model=model,
+            messages=[
+                {"role": "system", "content": gaia_prompt},
+                {"role": "user", "content": question},
+            ],
+            response_format=GaiaOutput,
+            num_retries=2,
+        )
+        finish_reason = response.choices[0].finish_reason
+        content = response.choices[0].message.content
+
+        if finish_reason == "refusal" or content is None:
+            return GaiaOutput(
+                is_solvable=False,
+                unsolvable_reason=f"Model refused to answer (finish_reason: {finish_reason})",
+                final_answer="",
+            )
+        return GaiaOutput.model_validate_json(content)
+
+
+async def evaluate_gaia_single(problem: dict, model: str) -> dict:
+    """Score one (problem, model) pair. Never raises: one failing call shouldn't kill a 100-call run."""
+    try:
+        output = await solve_problem(model, problem["Question"])
+        return {
+            "task_id": problem["task_id"],
+            "model": model,
+            "correct": is_correct(output.final_answer, problem["Final answer"]),
+            "is_solvable": output.is_solvable,
+            "prediction": output.final_answer,
+            "answer": problem["Final answer"],
+            "unsolvable_reason": output.unsolvable_reason,
+        }
+    except Exception as e:
+        return {
+            "task_id": problem["task_id"],
+            "model": model,
+            "correct": False,
+            "is_solvable": None,
+            "prediction": None,
+            "answer": problem["Final answer"],
+            "error": str(e),
+        }
+
+
+async def evaluate_gaia_agent_single(problem: dict, model: str, tools: list, max_steps: int = 15) -> dict:
+    """Same scoring, but solved by the ReAct Agent with tools (Listings 4.31-4.33).
+    GaiaOutput becomes the agent's output_type, so it must finish through the final_answer tool."""
+    from agent.agent import Agent  # local import: agent.agent -> agent.llm -> litellm is heavy
+    from agent.llm import LlmClient
+
+    try:
+        agent = Agent(
+            model=LlmClient(model=model),
+            tools=tools,
+            instructions=gaia_prompt,
+            output_type=GaiaOutput,
+            max_steps=max_steps,
+        )
+        result = await agent.run(problem["Question"])
+        output = result.output
+        if output is None:
+            return {
+                "task_id": problem["task_id"],
+                "model": model,
+                "correct": False,
+                "is_solvable": None,
+                "prediction": None,
+                "answer": problem["Final answer"],
+                "error": "Agent did not return a final GaiaOutput",
+                "steps": result.context.current_step,
+            }
+        if not isinstance(output, GaiaOutput):
+            output = GaiaOutput.model_validate(output)
+
+        return {
+            "task_id": problem["task_id"],
+            "model": model,
+            "correct": is_correct(output.final_answer, problem["Final answer"]),
+            "is_solvable": output.is_solvable,
+            "prediction": output.final_answer,
+            "answer": problem["Final answer"],
+            "unsolvable_reason": output.unsolvable_reason,
+            "steps": result.context.current_step,
+        }
+    except Exception as e:
+        return {
+            "task_id": problem["task_id"],
+            "model": model,
+            "correct": False,
+            "is_solvable": None,
+            "prediction": None,
+            "answer": problem["Final answer"],
+            "error": str(e),
+        }
+
+
+async def run_experiment(
+    problems: list[dict], models: list[str], tools: list | None = None, max_steps: int = 15
+) -> dict[str, list]:
+    """Run every (problem, model) pair concurrently, then group results by model.
+    tools=None: one bare LLM call per problem (ch02). tools=[...]: a full agent run per problem (ch04)."""
+    if tools is None:
+        tasks = [evaluate_gaia_single(problem, model) for problem in problems for model in models]
+    else:
+        tasks = [evaluate_gaia_agent_single(problem, model, tools, max_steps) for problem in problems for model in models]
+    all_results = await tqdm_asyncio.gather(*tasks)
+
+    results = {model: [] for model in models}
+    for result in all_results:
+        results[result["model"]].append(result)
+    return results
