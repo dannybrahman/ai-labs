@@ -145,3 +145,27 @@ def test_files_and_compress_reach_the_agent(monkeypatch, tmp_path):
     assert "_search-files-compress-x" in saved.name
     summary = json.loads(saved.read_text())["summary"]["x"]
     assert summary["accuracy_with_file_problems"] == 1.0 and summary["accuracy_without_file_problems"] is None
+
+
+def test_optimize_context_adds_a_before_llm_callback(monkeypatch, tmp_path):
+    problems = [{"task_id": "t0", "Question": "q", "Final answer": "a", "file_name": ""}]
+    seen = {}
+
+    async def fake_run_experiment(probs, models, tools=None, max_steps=15, files_dir=None, agent_kwargs=None):
+        seen["kwargs"] = agent_kwargs
+        return {m: [row("t0", True, steps=1)] for m in models}
+
+    import agent.eval.gaia as gaia
+    from agent.memory import ContextOptimizer
+    monkeypatch.setattr(main, "load_problems", lambda *a: problems)
+    monkeypatch.setattr(main, "RUNS_DIR", tmp_path)
+    monkeypatch.setattr(gaia, "run_experiment", fake_run_experiment)
+
+    assert main.main(["eval", "--optimize-context", "20000", "-m", "x"]) == 0
+    [opt] = seen["kwargs"]["before_llm_callbacks"]
+    assert isinstance(opt, ContextOptimizer) and opt.token_threshold == 20000
+    assert opt.llm_client.model == "gpt-5.4-mini"
+    assert "_search-ctx20000-x" in next(tmp_path.glob("*.json")).name
+
+    with pytest.raises(SystemExit):
+        main.main(["eval", "--tools", "none", "--optimize-context", "100"])

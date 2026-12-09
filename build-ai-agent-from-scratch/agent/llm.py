@@ -3,12 +3,16 @@
 LlmRequest  = what to send (instructions, our ContentItems, tools)
 LlmClient   = translate to OpenAI-style messages -> call LiteLLM -> translate back
 LlmResponse = our ContentItems, plus an error message instead of a raised exception
+
+Ch06 adds LlmRequest.model_id (for token counting), append_instructions() (used by context
+summarization and memory injection) and LlmClient.ask() (one-shot prompt with optional
+structured output, used by long-term memory).
 """
 
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Type, Union
 
 from litellm import acompletion
 from pydantic import BaseModel, Field
@@ -25,6 +29,11 @@ class LlmRequest(BaseModel):
     contents: List[ContentItem] = Field(default_factory=list)
     tools: List[BaseTool] = Field(default_factory=list)
     tool_choice: Optional[str] = None  # None | "auto" | "required"
+    model_id: Optional[str] = None     # lets count_tokens pick the right tokenizer
+
+    def append_instructions(self, text: str) -> None:
+        """Add one more system instruction (sent after the existing ones)."""
+        self.instructions.append(text)
 
 
 class LlmResponse(BaseModel):
@@ -92,6 +101,40 @@ class LlmClient:
             return self._parse_response(response)
         except Exception as e:
             return LlmResponse(error_message=str(e))
+
+    async def ask(self, prompt: str, response_format: Optional[Type[BaseModel]] = None) -> Union[str, BaseModel]:
+        """One-shot prompt. With response_format, ask for JSON matching the schema and validate it.
+
+        Raises on API errors or invalid JSON (unlike generate()), so callers decide what a failure means.
+        """
+        if response_format is not None:
+            schema_text = json.dumps(response_format.model_json_schema())
+            instruction = f"{prompt}\n\nRespond ONLY with valid JSON matching this schema:\n{schema_text}"
+        else:
+            instruction = prompt
+
+        request = LlmRequest(
+            model_id=self.model,
+            instructions=[instruction],
+            contents=[Message(role="user", content="Please respond.")],
+        )
+        response = await self.generate(request)
+        if response.error_message:
+            raise RuntimeError(f"LLM request failed: {response.error_message}")
+
+        text = next((item.content for item in response.content if isinstance(item, Message)), "")
+        if response_format is None:
+            return text
+
+        # Models sometimes wrap JSON in a ```json fence despite the instruction
+        cleaned = text.strip()
+        if cleaned.startswith("```"):
+            cleaned = cleaned.split("\n", 1)[1] if "\n" in cleaned else cleaned[3:]
+            if cleaned.endswith("```"):
+                cleaned = cleaned.rsplit("```", 1)[0]
+            if cleaned.startswith("json"):
+                cleaned = cleaned[4:].lstrip()
+        return response_format.model_validate_json(cleaned.strip())
 
     def _build_messages(self, request: LlmRequest) -> List[dict]:
         return build_messages(request)

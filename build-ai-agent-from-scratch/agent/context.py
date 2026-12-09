@@ -1,7 +1,12 @@
-"""ExecutionContext: the agent's central storage for one run (Listing 4.4, 4.17).
+"""ExecutionContext: the agent's central storage for one run (Listings 4.4, 4.17, 6.11, 6.15-6.17).
 
 Everything the loop needs lives here (events, step counter, scratch state, final result),
 so a run can be inspected, traced, or resumed by passing the same context back in.
+
+Ch06 adds:
+  - session / session_manager: events and state that survive across run() calls
+  - memory_manager: long-term memory the MemoryTool reads from
+  - PendingToolCall / ToolConfirmation and AgentResult.status for pause-and-resume
 """
 
 from __future__ import annotations
@@ -12,7 +17,7 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel
 
-from agent.types import Event
+from agent.types import Event, ToolCall
 
 
 @dataclass
@@ -24,6 +29,10 @@ class ExecutionContext:
     current_step: int = 0
     state: Dict[str, Any] = field(default_factory=dict)
     final_result: Optional[str | BaseModel] = None
+    # Ch06
+    session: Optional[Any] = None          # agent.memory.Session
+    session_manager: Optional[Any] = None  # agent.memory.BaseSessionManager
+    memory_manager: Optional[Any] = None   # agent.memory.TaskMemoryManager
 
     def add_event(self, event: Event):
         """Append an event to the execution history."""
@@ -36,6 +45,27 @@ class ExecutionContext:
 
 @dataclass
 class AgentResult:
-    """Result of an agent execution: the answer plus the full context, for debugging."""
-    output: Any  # str | BaseModel | None (None if max_steps hit first)
+    """Result of an agent execution: the answer plus the full context, for debugging.
+
+    status="pending_confirmation" means the run paused before a tool that needs approval;
+    resume with agent.run(session_id=..., tool_confirmations=[...]).
+    """
+    output: Any  # str | BaseModel | None (None if max_steps hit first, or paused)
     context: ExecutionContext
+    status: str = "complete"  # "complete" | "pending_confirmation" | "error"
+    pending_tool_calls: list = field(default_factory=list)
+
+
+class PendingToolCall(BaseModel):
+    """A tool call awaiting user confirmation (Listing 6.15)."""
+    tool_call: ToolCall
+    confirmation_message: str
+
+
+class ToolConfirmation(BaseModel):
+    """User's decision on a pending tool call (Listing 6.16).
+    modified_arguments are merged over the original arguments."""
+    tool_call_id: str
+    approved: bool
+    modified_arguments: dict | None = None
+    reason: str | None = None

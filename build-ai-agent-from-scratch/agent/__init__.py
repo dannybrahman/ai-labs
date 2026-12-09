@@ -16,9 +16,14 @@ ch05  rag.py                  embeddings, chunking, vector search
       tools/file_tools.py     unzip / list / read files, analyze images, audio, PDFs
       callbacks.py            approval (human in the loop), search-result compression
       agent.py                + before/after tool callbacks
+ch06  memory/session.py       Session, InMemorySessionManager (multi-turn conversations)
+      memory/context_optimizer.py  token counting, sliding window, compaction, summarization
+      memory/long_term.py     TaskMemory, TaskMemoryManager (ChromaDB)
+      tools/memory_tool.py    MemoryTool: injects past experiences before each LLM call
+      context.py, agent.py    + sessions, before_llm_callbacks, pause/resume for confirmation
 """
 
-from agent.context import AgentResult, ExecutionContext
+from agent.context import AgentResult, ExecutionContext, PendingToolCall, ToolConfirmation
 from agent.types import ContentItem, Event, Message, ToolCall, ToolResult
 from agent.llm import LlmClient, LlmRequest, LlmResponse
 from agent.agent import Agent

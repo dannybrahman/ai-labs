@@ -5,6 +5,7 @@
     python main.py eval --tools mcp --limit 10         # agent + Tavily's hosted MCP server
     python main.py eval -m gpt-5.4-mini -m anthropic/claude-haiku-4-5 --repeats 3
     python main.py eval --files --compress            # + file tools and attachments, + search compression (Ch 5)
+    python main.py eval --optimize-context 20000      # compact/summarize requests above 20k tokens (Ch 6)
 
 Every eval run is saved to runs/gaia/<timestamp>_<label>.json with its config, the git commit,
 per-problem results and a summary, so runs from different versions of `agent/` can be compared.
@@ -54,6 +55,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "attachments are downloaded once to data/gaia_cache and copied to a fresh temp workspace")
     ev.add_argument("--compress", action="store_true",
                     help="compress long search results to the 3 most relevant chunks (Ch 5 search_compressor)")
+    ev.add_argument("--optimize-context", type=int, metavar="TOKENS", default=None,
+                    help="above TOKENS, compact tool results and then summarize old steps before each LLM call "
+                         "(Ch 6 ContextOptimizer); summaries use --summary-model")
+    ev.add_argument("--summary-model", default="gpt-5.4-mini", help="model for context summaries (default: gpt-5.4-mini)")
     ev.add_argument("--media-model", default="gpt-5.4-mini",
                     help="model read_media_file uses for images and PDFs (book: gpt-5.5; default: gpt-5.4-mini)")
     ev.add_argument("--max-steps", type=int, default=15, help="agent step limit (default: 15, as in the book)")
@@ -65,8 +70,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    if args.command == "eval" and args.tools == "none" and (args.files or args.compress):
-        parser.error("--files and --compress need an agent; use --tools search, mcp or mcp-local")
+    if args.command == "eval" and args.tools == "none" and (args.files or args.compress or args.optimize_context):
+        parser.error("--files, --compress and --optimize-context need an agent; use --tools search, mcp or mcp-local")
 
 
 # ----------------------------------------------------------------------------- eval
@@ -186,6 +191,12 @@ async def _eval(args: argparse.Namespace) -> int:
     if args.compress:
         from agent.callbacks import search_compressor
         agent_kwargs["after_tool_callbacks"] = [search_compressor]
+    if args.optimize_context:
+        from agent.llm import LlmClient
+        from agent.memory import ContextOptimizer
+        agent_kwargs["before_llm_callbacks"] = [
+            ContextOptimizer(LlmClient(model=args.summary_model), token_threshold=args.optimize_context)
+        ]
     if args.files:
         import agent.tools.file_tools as file_tools
         file_tools.MEDIA_MODEL = args.media_model
@@ -222,7 +233,8 @@ async def _eval(args: argparse.Namespace) -> int:
     if not args.no_save:
         RUNS_DIR.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        extras = [x for x, on in (("files", args.files), ("compress", args.compress)) if on]
+        extras = [x for x, on in (("files", args.files), ("compress", args.compress),
+                                  (f"ctx{args.optimize_context}", args.optimize_context)) if on]
         slug = "-".join(filter(None, [args.tools, *extras, *(m.split("/")[-1] for m in models),
                                       args.label.replace(" ", "_")]))
         path = RUNS_DIR / f"{stamp}_{slug}.json"
