@@ -12,6 +12,10 @@ ch04  types.py, context.py    content items, events, ExecutionContext
       llm.py                  LlmRequest / LlmClient / LlmResponse
       agent.py                the ReAct Agent
       utils.py                display_trace
+ch05  rag.py                  embeddings, chunking, vector search
+      tools/file_tools.py     unzip / list / read files, analyze images, audio, PDFs
+      callbacks.py            approval (human in the loop), search-result compression
+      agent.py                + before/after tool callbacks
 """
 
 from agent.context import AgentResult, ExecutionContext

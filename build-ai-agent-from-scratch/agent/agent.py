@@ -4,14 +4,18 @@ run()  loops step() until a final response or max_steps.
 step() rebuilds the LLM request from *all* events, so the model sees the full history each time.
 Structured output works by adding a `final_answer` tool and forcing tool use (tool_choice="required").
 
-Ch04 snapshot of the book's agent, plus one change from the book's final version:
+Ch05 adds tool callbacks (Listings 5.24-5.25): before_tool_callbacks can replace a tool call
+(e.g. a human denies it), after_tool_callbacks can replace a tool result (e.g. compress it).
+See agent/callbacks.py.
+
+Ch05 snapshot of the book's agent, plus one change from the book's final version:
 plain functions passed as tools are wrapped in FunctionTool (Listing 4.1 relies on this).
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any, List, Optional, Type
+from typing import Any, Callable, List, Optional, Type
 
 from pydantic import BaseModel
 
@@ -36,8 +40,12 @@ class Agent:
         name: str = "agent",
         description: str = "",
         output_type: Optional[Type[BaseModel]] = None,
+        before_tool_callbacks: list[Callable] | None = None,
+        after_tool_callbacks: list[Callable] | None = None,
     ):
         self.model = model
+        self.before_tool_callbacks = before_tool_callbacks or []
+        self.after_tool_callbacks = after_tool_callbacks or []
         self.instructions = instructions
         self.max_steps = max_steps
         self.name = name
@@ -92,7 +100,12 @@ class Agent:
 
     async def act(self, context: ExecutionContext, tool_calls: List[ToolCall]) -> None:
         """Run each requested tool. Unknown tools and exceptions become error ToolResults,
-        so the LLM sees what went wrong instead of the run crashing."""
+        so the LLM sees what went wrong instead of the run crashing.
+
+        Per call: before-callbacks (first non-None value replaces the tool run) -> tool ->
+        after-callbacks (each non-None ToolResult replaces the current one, in order).
+        Callbacks may be sync or async. An exception inside a callback is not caught.
+        """
         tools_dict = {t.name: t for t in self.tools}
         results = []
 
@@ -106,16 +119,44 @@ class Agent:
                 ))
                 continue
 
+            # before_tool callbacks: a non-None return short-circuits the tool
+            skip = False
+            for cb in self.before_tool_callbacks:
+                cb_result = cb(context, tool_call)
+                if hasattr(cb_result, "__await__"):
+                    cb_result = await cb_result
+                if cb_result is not None:
+                    results.append(ToolResult(
+                        tool_call_id=tool_call.tool_call_id,
+                        name=tool_call.name,
+                        status="success",
+                        content=[cb_result],
+                    ))
+                    skip = True
+                    break
+            if skip:
+                continue
+
             tool_obj = tools_dict[tool_call.name]
             try:
                 output = await tool_obj(context, **tool_call.arguments)
-                results.append(ToolResult(
+                tool_result = ToolResult(
                     tool_call_id=tool_call.tool_call_id, name=tool_call.name, status="success", content=[output],
-                ))
+                )
             except Exception as e:
-                results.append(ToolResult(
+                tool_result = ToolResult(
                     tool_call_id=tool_call.tool_call_id, name=tool_call.name, status="error", content=[str(e)],
-                ))
+                )
+
+            # after_tool callbacks: each non-None return replaces the result (they chain)
+            for cb in self.after_tool_callbacks:
+                cb_result = cb(context, tool_result)
+                if hasattr(cb_result, "__await__"):
+                    cb_result = await cb_result
+                if cb_result is not None:
+                    tool_result = cb_result
+
+            results.append(tool_result)
 
         if results:
             context.add_event(Event(execution_id=context.execution_id, author=self.name, content=results))

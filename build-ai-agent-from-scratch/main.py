@@ -4,6 +4,7 @@
     python main.py eval --tools none                   # bare-LLM baseline (Ch 2 style)
     python main.py eval --tools mcp --limit 10         # agent + Tavily's hosted MCP server
     python main.py eval -m gpt-5.4-mini -m anthropic/claude-haiku-4-5 --repeats 3
+    python main.py eval --files --compress            # + file tools and attachments, + search compression (Ch 5)
 
 Every eval run is saved to runs/gaia/<timestamp>_<label>.json with its config, the git commit,
 per-problem results and a summary, so runs from different versions of `agent/` can be compared.
@@ -16,9 +17,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -45,7 +48,14 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--limit", type=int, default=20, help="number of problems, from the start (default: 20)")
     ev.add_argument("--offset", type=int, default=0, help="skip this many problems first (default: 0)")
     ev.add_argument("--skip-files", action="store_true",
-                    help="drop problems that come with an attached file (the agent can't read files yet)")
+                    help="drop problems that come with an attached file")
+    ev.add_argument("--files", action="store_true",
+                    help="give the agent file tools and tell it where each problem's attachment is (Ch 5); "
+                         "attachments are downloaded once to data/gaia_cache and copied to a fresh temp workspace")
+    ev.add_argument("--compress", action="store_true",
+                    help="compress long search results to the 3 most relevant chunks (Ch 5 search_compressor)")
+    ev.add_argument("--media-model", default="gpt-5.4-mini",
+                    help="model read_media_file uses for images and PDFs (book: gpt-5.5; default: gpt-5.4-mini)")
     ev.add_argument("--max-steps", type=int, default=15, help="agent step limit (default: 15, as in the book)")
     ev.add_argument("--repeats", type=int, default=1, help="run everything N times to see the noise (default: 1)")
     ev.add_argument("--label", default="", help="short note saved with the run, e.g. 'better tool docs'")
@@ -54,19 +64,46 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    if args.command == "eval" and args.tools == "none" and (args.files or args.compress):
+        parser.error("--files and --compress need an agent; use --tools search, mcp or mcp-local")
+
+
 # ----------------------------------------------------------------------------- eval
 
-async def build_tools(toolset: str) -> list | None:
-    """Map a --tools name to the tool list handed to the agent. None means no agent at all."""
+async def build_tools(toolset: str, files: bool = False) -> list | None:
+    """Map a --tools name (plus --files) to the tool list handed to the agent. None means no agent at all."""
     if toolset == "none":
         return None
     from agent.tools import calculator, search_web
     if toolset == "search":
-        return [calculator, search_web]
-    if toolset in ("mcp", "mcp-local"):
+        tools = [calculator, search_web]
+    elif toolset in ("mcp", "mcp-local"):
         from agent.tools import load_mcp_tools, tavily_connection
-        return await load_mcp_tools(tavily_connection(remote=toolset == "mcp"))
-    raise ValueError(f"unknown toolset {toolset!r}")
+        tools = await load_mcp_tools(tavily_connection(remote=toolset == "mcp"))
+    else:
+        raise ValueError(f"unknown toolset {toolset!r}")
+    if files:
+        from agent.tools import list_files, read_file, read_media_file, unzip_file
+        tools = [*tools, unzip_file, list_files, read_file, read_media_file]
+    return tools
+
+
+def prepare_workspace(problems: list[dict], workspace: Path) -> int:
+    """Download GAIA attachments once (about 10 MB, gated: needs HF_TOKEN) and copy the selected
+    problems' files into `workspace`, so the agent can unzip or modify them without touching the cache."""
+    import shutil
+    from huggingface_hub import snapshot_download
+
+    cache = ROOT / "data" / "gaia_cache"
+    snapshot_download(repo_id="gaia-benchmark/GAIA", repo_type="dataset",
+                      allow_patterns="2023/validation/*", local_dir=cache)
+    copied = 0
+    for p in problems:
+        if p.get("file_name"):
+            shutil.copy2(cache / "2023" / "validation" / p["file_name"], workspace / p["file_name"])
+            copied += 1
+    return copied
 
 
 def load_problems(level: int, offset: int, limit: int, skip_files: bool) -> list[dict]:
@@ -87,6 +124,7 @@ def summarize(runs: list[dict[str, list]], problems: list[dict]) -> dict[str, di
         rows = [r for run in runs for r in run[model]]
         steps = [r["steps"] for r in rows if r.get("steps") is not None]
         no_file = [r for r in rows if not has_file.get(r["task_id"])]
+        with_file = [r for r in rows if has_file.get(r["task_id"])]
         summary[model] = {
             "n_problems": len(problems),
             "scores": scores,
@@ -100,6 +138,9 @@ def summarize(runs: list[dict[str, list]], problems: list[dict]) -> dict[str, di
             "accuracy_without_file_problems": (
                 sum(r["correct"] for r in no_file) / len(no_file) if no_file else None
             ),
+            "accuracy_with_file_problems": (
+                sum(r["correct"] for r in with_file) / len(with_file) if with_file else None
+            ),
         }
     return summary
 
@@ -108,10 +149,11 @@ def print_summary(summary: dict[str, dict], cost_usd: float, seconds: float) -> 
     for model, s in summary.items():
         spread = f" (runs: {s['scores']})" if len(s["scores"]) > 1 else ""
         steps = f"{s['mean_steps']:.1f}" if s["mean_steps"] is not None else "-"
-        nofile = s["accuracy_without_file_problems"]
+        pct = lambda x: f"{x:.0%}" if x is not None else "-"
         print(f"\n{model}")
         print(f"  correct        {s['mean_correct']:.1f}/{s['n_problems']} = {s['accuracy']:.0%}{spread}")
-        print(f"  no-file subset {nofile:.0%}" if nofile is not None else "  no-file subset -")
+        print(f"  no-file subset {pct(s['accuracy_without_file_problems'])}   "
+              f"file subset {pct(s.get('accuracy_with_file_problems'))}")
         print(f"  judged solvable {s['judged_solvable']:.1f}   errors {s['errors']:.1f}   mean steps {steps}")
     print(f"\ncost ${cost_usd:.4f}   time {seconds:.0f}s")
 
@@ -139,7 +181,14 @@ async def _eval(args: argparse.Namespace) -> int:
     if not problems:
         print("No problems selected.", file=sys.stderr)
         return 1
-    tools = await build_tools(args.tools)
+    tools = await build_tools(args.tools, files=args.files)
+    agent_kwargs = {}
+    if args.compress:
+        from agent.callbacks import search_compressor
+        agent_kwargs["after_tool_callbacks"] = [search_compressor]
+    if args.files:
+        import agent.tools.file_tools as file_tools
+        file_tools.MEDIA_MODEL = args.media_model
 
     n_files = sum(bool(p.get("file_name")) for p in problems)
     print(f"GAIA level {args.level}: {len(problems)} problems ({n_files} with files) x {len(models)} model(s) "
@@ -149,19 +198,33 @@ async def _eval(args: argparse.Namespace) -> int:
     cost = CostTracker.install()
     t0 = time.perf_counter()
     runs = []
-    for i in range(args.repeats):
-        if args.repeats > 1:
-            print(f"\nrepeat {i + 1}/{args.repeats}")
-        runs.append(await run_experiment(problems, models, tools=tools, max_steps=args.max_steps))
+    with tempfile.TemporaryDirectory(prefix="gaia_workspace_") as tmp:
+        files_dir = None
+        if args.files:
+            files_dir = Path(tmp)
+            print(f"copied {prepare_workspace(problems, files_dir)} attachment(s) to a temp workspace")
+        for i in range(args.repeats):
+            if args.repeats > 1:
+                print(f"\nrepeat {i + 1}/{args.repeats}")
+            if files_dir and i > 0:  # fresh copies, so one repeat's unzip/edits can't help the next
+                shutil.rmtree(files_dir)
+                files_dir.mkdir()
+                prepare_workspace(problems, files_dir)
+            runs.append(await run_experiment(problems, models, tools=tools, max_steps=args.max_steps,
+                                             files_dir=files_dir, agent_kwargs=agent_kwargs))
     seconds = time.perf_counter() - t0
 
     summary = summarize(runs, problems)
     print_summary(summary, cost.usd, seconds)
+    if args.compress or args.files:
+        print("note: cost covers LiteLLM calls only, not embeddings (--compress) or media analysis (--files)")
 
     if not args.no_save:
         RUNS_DIR.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        slug = "-".join(filter(None, [args.tools, *(m.split("/")[-1] for m in models), args.label.replace(" ", "_")]))
+        extras = [x for x, on in (("files", args.files), ("compress", args.compress)) if on]
+        slug = "-".join(filter(None, [args.tools, *extras, *(m.split("/")[-1] for m in models),
+                                      args.label.replace(" ", "_")]))
         path = RUNS_DIR / f"{stamp}_{slug}.json"
         path.write_text(json.dumps({
             "config": {k: v for k, v in vars(args).items() if k != "func"} | {"models": models},
@@ -203,7 +266,9 @@ def main(argv: list[str] | None = None) -> int:
     from dotenv import load_dotenv
     load_dotenv(ROOT / ".env", override=True)  # override: ~/.zshrc exports a different OpenAI key
 
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    validate_args(parser, args)
     return args.func(args)
 
 

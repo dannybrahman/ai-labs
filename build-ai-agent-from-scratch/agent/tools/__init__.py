@@ -2,6 +2,7 @@
 
 from agent.tools.base import BaseTool, FunctionTool, tool
 from agent.tools.calculator import calculator
+from agent.tools.file_tools import list_files, read_file, read_media_file, unzip_file
 from agent.tools.helpers import (
     format_tool_definition,
     function_to_input_schema,

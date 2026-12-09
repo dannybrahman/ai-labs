@@ -5,6 +5,8 @@ and re-runs the same benchmark, so this file's numbers are the baseline everythi
 
 Kept close to the book's `scratch_agents/eval/gaia.py`.
 ch04 adds `evaluate_gaia_agent_single`: the same problems, but solved by the ReAct Agent with tools.
+ch05 adds attachments: with `files_dir`, the question tells the agent where its attached file is
+(Listing 5.22), so file tools can open it.
 """
 
 import asyncio
@@ -104,7 +106,18 @@ async def evaluate_gaia_single(problem: dict, model: str) -> dict:
         }
 
 
-async def evaluate_gaia_agent_single(problem: dict, model: str, tools: list, max_steps: int = 15) -> dict:
+def question_with_attachment(problem: dict, files_dir=None) -> str:
+    """The question, plus the attached file's location when there is one (Listing 5.22)."""
+    question = problem["Question"]
+    if files_dir is not None and problem.get("file_name"):
+        from pathlib import Path
+        question += f"\n\nThe attached file is located at: {Path(files_dir) / problem['file_name']}\n"
+    return question
+
+
+async def evaluate_gaia_agent_single(
+    problem: dict, model: str, tools: list, max_steps: int = 15, files_dir=None, agent_kwargs: dict | None = None
+) -> dict:
     """Same scoring, but solved by the ReAct Agent with tools (Listings 4.31-4.33).
     GaiaOutput becomes the agent's output_type, so it must finish through the final_answer tool."""
     from agent.agent import Agent  # local import: agent.agent -> agent.llm -> litellm is heavy
@@ -117,8 +130,9 @@ async def evaluate_gaia_agent_single(problem: dict, model: str, tools: list, max
             instructions=gaia_prompt,
             output_type=GaiaOutput,
             max_steps=max_steps,
+            **(agent_kwargs or {}),
         )
-        result = await agent.run(problem["Question"])
+        result = await agent.run(question_with_attachment(problem, files_dir))
         output = result.output
         if output is None:
             return {
@@ -157,14 +171,25 @@ async def evaluate_gaia_agent_single(problem: dict, model: str, tools: list, max
 
 
 async def run_experiment(
-    problems: list[dict], models: list[str], tools: list | None = None, max_steps: int = 15
+    problems: list[dict],
+    models: list[str],
+    tools: list | None = None,
+    max_steps: int = 15,
+    files_dir=None,
+    agent_kwargs: dict | None = None,
 ) -> dict[str, list]:
     """Run every (problem, model) pair concurrently, then group results by model.
-    tools=None: one bare LLM call per problem (ch02). tools=[...]: a full agent run per problem (ch04)."""
+    tools=None: one bare LLM call per problem (ch02). tools=[...]: a full agent run per problem (ch04).
+    files_dir: folder holding the attachments, mentioned in the question (ch05; agent runs only).
+    agent_kwargs: extra Agent arguments, e.g. after_tool_callbacks."""
     if tools is None:
         tasks = [evaluate_gaia_single(problem, model) for problem in problems for model in models]
     else:
-        tasks = [evaluate_gaia_agent_single(problem, model, tools, max_steps) for problem in problems for model in models]
+        tasks = [
+            evaluate_gaia_agent_single(problem, model, tools, max_steps, files_dir, agent_kwargs)
+            for problem in problems
+            for model in models
+        ]
     all_results = await tqdm_asyncio.gather(*tasks)
 
     results = {model: [] for model in models}
