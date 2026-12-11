@@ -6,6 +6,7 @@
     python main.py eval -m gpt-5.4-mini -m anthropic/claude-haiku-4-5 --repeats 3
     python main.py eval --files --compress            # + file tools and attachments, + search compression (Ch 5)
     python main.py eval --optimize-context 20000      # compact/summarize requests above 20k tokens (Ch 6)
+    python main.py eval --plan --reflect              # + create_tasks and reflection tools (Ch 7)
 
 Every eval run is saved to runs/gaia/<timestamp>_<label>.json with its config, the git commit,
 per-problem results and a summary, so runs from different versions of `agent/` can be compared.
@@ -58,6 +59,10 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--optimize-context", type=int, metavar="TOKENS", default=None,
                     help="above TOKENS, compact tool results and then summarize old steps before each LLM call "
                          "(Ch 6 ContextOptimizer); summaries use --summary-model")
+    ev.add_argument("--plan", action="store_true",
+                    help="add the create_tasks planning tool (Ch 7)")
+    ev.add_argument("--reflect", action="store_true",
+                    help="add the reflection tool (Ch 7)")
     ev.add_argument("--summary-model", default="gpt-5.4-mini", help="model for context summaries (default: gpt-5.4-mini)")
     ev.add_argument("--media-model", default="gpt-5.4-mini",
                     help="model read_media_file uses for images and PDFs (book: gpt-5.5; default: gpt-5.4-mini)")
@@ -70,14 +75,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    if args.command == "eval" and args.tools == "none" and (args.files or args.compress or args.optimize_context):
-        parser.error("--files, --compress and --optimize-context need an agent; use --tools search, mcp or mcp-local")
+    if args.command == "eval" and args.tools == "none" and (
+            args.files or args.compress or args.optimize_context or args.plan or args.reflect):
+        parser.error("--files, --compress, --optimize-context, --plan and --reflect need an agent; "
+                     "use --tools search, mcp or mcp-local")
 
 
 # ----------------------------------------------------------------------------- eval
 
-async def build_tools(toolset: str, files: bool = False) -> list | None:
-    """Map a --tools name (plus --files) to the tool list handed to the agent. None means no agent at all."""
+async def build_tools(toolset: str, files: bool = False, plan: bool = False, reflect: bool = False) -> list | None:
+    """Map a --tools name (plus --files, --plan, --reflect) to the tool list handed to the agent. None means no agent at all."""
     if toolset == "none":
         return None
     from agent.tools import calculator, search_web
@@ -91,6 +98,12 @@ async def build_tools(toolset: str, files: bool = False) -> list | None:
     if files:
         from agent.tools import list_files, read_file, read_media_file, unzip_file
         tools = [*tools, unzip_file, list_files, read_file, read_media_file]
+    if plan:
+        from agent.planning import create_tasks
+        tools = [*tools, create_tasks]
+    if reflect:
+        from agent.planning import reflection
+        tools = [*tools, reflection]
     return tools
 
 
@@ -186,7 +199,7 @@ async def _eval(args: argparse.Namespace) -> int:
     if not problems:
         print("No problems selected.", file=sys.stderr)
         return 1
-    tools = await build_tools(args.tools, files=args.files)
+    tools = await build_tools(args.tools, files=args.files, plan=args.plan, reflect=args.reflect)
     agent_kwargs = {}
     if args.compress:
         from agent.callbacks import search_compressor
@@ -234,7 +247,8 @@ async def _eval(args: argparse.Namespace) -> int:
         RUNS_DIR.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         extras = [x for x, on in (("files", args.files), ("compress", args.compress),
-                                  (f"ctx{args.optimize_context}", args.optimize_context)) if on]
+                                  (f"ctx{args.optimize_context}", args.optimize_context),
+                                  ("plan", args.plan), ("reflect", args.reflect)) if on]
         slug = "-".join(filter(None, [args.tools, *extras, *(m.split("/")[-1] for m in models),
                                       args.label.replace(" ", "_")]))
         path = RUNS_DIR / f"{stamp}_{slug}.json"

@@ -21,6 +21,7 @@ ch06  memory/session.py       Session, InMemorySessionManager (multi-turn conver
       memory/long_term.py     TaskMemory, TaskMemoryManager (ChromaDB)
       tools/memory_tool.py    MemoryTool: injects past experiences before each LLM call
       context.py, agent.py    + sessions, before_llm_callbacks, pause/resume for confirmation
+ch07  planning.py             Task, create_tasks (planning tool), reflection tool
 """
 
 from agent.context import AgentResult, ExecutionContext, PendingToolCall, ToolConfirmation
