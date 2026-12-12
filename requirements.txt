@@ -8,7 +8,7 @@ jupyterlab>=4.2
 pytest>=8.0
 -e ./build-llm-from-scratch
 
-# build-ai-agent-from-scratch (heavier deps like e2b get added in their chapter)
+# build-ai-agent-from-scratch (heavier deps get added in their chapter)
 openai>=1.50
 anthropic>=0.40
 pydantic>=2.7
@@ -22,4 +22,5 @@ pymupdf>=1.24          # ch05: read PDFs
 openpyxl>=3.1          # ch05: read .xlsx
 tabulate>=0.9          # ch05: DataFrame.to_markdown
 chromadb>=0.5          # ch06: vector store for long-term memory
+e2b-code-interpreter>=1.0  # ch08: E2B sandbox for code execution
 -e ./build-ai-agent-from-scratch
