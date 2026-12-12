@@ -7,6 +7,8 @@
     python main.py eval --files --compress            # + file tools and attachments, + search compression (Ch 5)
     python main.py eval --optimize-context 20000      # compact/summarize requests above 20k tokens (Ch 6)
     python main.py eval --plan --reflect              # + create_tasks and reflection tools (Ch 7)
+    python main.py eval --files --code                # + E2B sandbox: execute_python, bash, upload (Ch 8)
+    python main.py eval --researcher                  # search runs in a researcher sub-agent (Ch 9)
 
 Every eval run is saved to runs/gaia/<timestamp>_<label>.json with its config, the git commit,
 per-problem results and a summary, so runs from different versions of `agent/` can be compared.
@@ -63,6 +65,14 @@ def build_parser() -> argparse.ArgumentParser:
                     help="add the create_tasks planning tool (Ch 7)")
     ev.add_argument("--reflect", action="store_true",
                     help="add the reflection tool (Ch 7)")
+    ev.add_argument("--code", action="store_true",
+                    help="run each problem with an E2B sandbox: execute_python, bash_tool, upload_file "
+                         "(Ch 8; needs E2B_API_KEY)")
+    ev.add_argument("--researcher", action="store_true",
+                    help="move the search tools into a researcher sub-agent called through AgentTool (Ch 9): "
+                         "raw search results stay in its context, the main agent only sees its answer")
+    ev.add_argument("--researcher-model", default="gpt-5.4-mini",
+                    help="model for the --researcher sub-agent (default: gpt-5.4-mini)")
     ev.add_argument("--summary-model", default="gpt-5.4-mini", help="model for context summaries (default: gpt-5.4-mini)")
     ev.add_argument("--media-model", default="gpt-5.4-mini",
                     help="model read_media_file uses for images and PDFs (book: gpt-5.5; default: gpt-5.4-mini)")
@@ -76,15 +86,27 @@ def build_parser() -> argparse.ArgumentParser:
 
 def validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if args.command == "eval" and args.tools == "none" and (
-            args.files or args.compress or args.optimize_context or args.plan or args.reflect):
-        parser.error("--files, --compress, --optimize-context, --plan and --reflect need an agent; "
+            args.files or args.compress or args.optimize_context or args.plan or args.reflect or args.code or args.researcher):
+        parser.error("--files, --compress, --optimize-context, --plan, --reflect, --code and --researcher "
+                     "need an agent; "
                      "use --tools search, mcp or mcp-local")
 
 
 # ----------------------------------------------------------------------------- eval
 
-async def build_tools(toolset: str, files: bool = False, plan: bool = False, reflect: bool = False) -> list | None:
-    """Map a --tools name (plus --files, --plan, --reflect) to the tool list handed to the agent. None means no agent at all."""
+RESEARCHER_INSTRUCTIONS = """You are a research specialist. Use web search to find the information requested.
+Answer with the specific facts asked for, the exact figures and names, and where you found them. Be concise."""
+
+
+async def build_tools(toolset: str, files: bool = False, plan: bool = False, reflect: bool = False,
+                      code: bool = False, researcher_model: str | None = None,
+                      researcher_callbacks: list | None = None) -> list | None:
+    """Map a --tools name (plus --files, --plan, --reflect, --code, --researcher) to the tool list handed
+    to the agent. None means no agent at all.
+
+    With researcher_model, every search tool of the toolset moves into a researcher Agent, and the main
+    agent gets that agent as one AgentTool instead. researcher_callbacks are its after_tool_callbacks
+    (so --compress still compresses the searches)."""
     if toolset == "none":
         return None
     from agent.tools import calculator, search_web
@@ -95,6 +117,21 @@ async def build_tools(toolset: str, files: bool = False, plan: bool = False, ref
         tools = await load_mcp_tools(tavily_connection(remote=toolset == "mcp"))
     else:
         raise ValueError(f"unknown toolset {toolset!r}")
+    if researcher_model:
+        from agent import Agent, LlmClient
+        from agent.tools import AgentTool
+        search_tools = [t for t in tools if t is not calculator]
+        researcher = Agent(
+            model=LlmClient(model=researcher_model),
+            name="researcher",
+            description="Searches the web and returns the facts you ask for. It cannot see your conversation, "
+                        "so make each request self-contained.",
+            instructions=RESEARCHER_INSTRUCTIONS,
+            tools=search_tools,
+            max_steps=8,
+            after_tool_callbacks=researcher_callbacks or [],
+        )
+        tools = [t for t in tools if t is calculator] + [AgentTool(researcher)]
     if files:
         from agent.tools import list_files, read_file, read_media_file, unzip_file
         tools = [*tools, unzip_file, list_files, read_file, read_media_file]
@@ -104,6 +141,9 @@ async def build_tools(toolset: str, files: bool = False, plan: bool = False, ref
     if reflect:
         from agent.planning import reflection
         tools = [*tools, reflection]
+    if code:  # execute_python itself is added by Agent(code_execution="e2b")
+        from agent.tools import bash_tool, upload_file
+        tools = [*tools, upload_file, bash_tool]
     return tools
 
 
@@ -199,17 +239,21 @@ async def _eval(args: argparse.Namespace) -> int:
     if not problems:
         print("No problems selected.", file=sys.stderr)
         return 1
-    tools = await build_tools(args.tools, files=args.files, plan=args.plan, reflect=args.reflect)
     agent_kwargs = {}
     if args.compress:
         from agent.callbacks import search_compressor
         agent_kwargs["after_tool_callbacks"] = [search_compressor]
+    tools = await build_tools(args.tools, files=args.files, plan=args.plan, reflect=args.reflect, code=args.code,
+                              researcher_model=args.researcher_model if args.researcher else None,
+                              researcher_callbacks=agent_kwargs.get("after_tool_callbacks"))
     if args.optimize_context:
         from agent.llm import LlmClient
         from agent.memory import ContextOptimizer
         agent_kwargs["before_llm_callbacks"] = [
             ContextOptimizer(LlmClient(model=args.summary_model), token_threshold=args.optimize_context)
         ]
+    if args.code:
+        agent_kwargs["code_execution"] = "e2b"
     if args.files:
         import agent.tools.file_tools as file_tools
         file_tools.MEDIA_MODEL = args.media_model
@@ -240,15 +284,17 @@ async def _eval(args: argparse.Namespace) -> int:
 
     summary = summarize(runs, problems)
     print_summary(summary, cost.usd, seconds)
-    if args.compress or args.files:
-        print("note: cost covers LiteLLM calls only, not embeddings (--compress) or media analysis (--files)")
+    if args.compress or args.files or args.code:
+        print("note: cost covers LiteLLM calls only, not embeddings (--compress), media analysis (--files) "
+              "or E2B sandbox time (--code)")
 
     if not args.no_save:
         RUNS_DIR.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         extras = [x for x, on in (("files", args.files), ("compress", args.compress),
                                   (f"ctx{args.optimize_context}", args.optimize_context),
-                                  ("plan", args.plan), ("reflect", args.reflect)) if on]
+                                  ("plan", args.plan), ("reflect", args.reflect), ("code", args.code),
+                                  ("researcher", args.researcher)) if on]
         slug = "-".join(filter(None, [args.tools, *extras, *(m.split("/")[-1] for m in models),
                                       args.label.replace(" ", "_")]))
         path = RUNS_DIR / f"{stamp}_{slug}.json"

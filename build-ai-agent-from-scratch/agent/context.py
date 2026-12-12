@@ -7,6 +7,12 @@ Ch06 adds:
   - session / session_manager: events and state that survive across run() calls
   - memory_manager: long-term memory the MemoryTool reads from
   - PendingToolCall / ToolConfirmation and AgentResult.status for pause-and-resume
+
+Ch08 adds code_env: the E2B sandbox for this run (Listing 8.9), used by the code execution tools.
+
+Ch09 adds transfer_to / transfer_tools (Listings 9.14-9.18). transfer_to is set by the transfer
+tool and read by run(). transfer_tools caches one transfer tool per agent name: it can't be built
+when the agent is constructed, because the agent's parent doesn't exist yet at that point.
 """
 
 from __future__ import annotations
@@ -33,6 +39,11 @@ class ExecutionContext:
     session: Optional[Any] = None          # agent.memory.Session
     session_manager: Optional[Any] = None  # agent.memory.BaseSessionManager
     memory_manager: Optional[Any] = None   # agent.memory.TaskMemoryManager
+    # Ch08
+    code_env: Optional[Any] = None         # e2b_code_interpreter.Sandbox
+    # Ch09
+    transfer_to: Optional[str] = None                             # agent name requested this step
+    transfer_tools: Dict[str, Any] = field(default_factory=dict)  # agent name -> its transfer tool
 
     def add_event(self, event: Event):
         """Append an event to the execution history."""

@@ -22,6 +22,14 @@ ch06  memory/session.py       Session, InMemorySessionManager (multi-turn conver
       tools/memory_tool.py    MemoryTool: injects past experiences before each LLM call
       context.py, agent.py    + sessions, before_llm_callbacks, pause/resume for confirmation
 ch07  planning.py             Task, create_tasks (planning tool), reflection tool
+ch08  tools/code_execution.py execute_python, bash_tool, upload_file (E2B sandbox)
+      skills.py               SKILL.md discovery and the skills prompt
+      tools/base.py           + sandbox_executable tools (source code sent to the sandbox)
+      context.py, agent.py    + code_env, code_execution="e2b", skills_path
+ch09  workflows/              SequentialWorkflow, ParallelWorkflow, LoopWorkflow
+      tools/agent_tool.py     AgentTool: call an agent as a tool (isolated context)
+      transfer.py             transfer_to_agent tool
+      context.py, agent.py    + sub_agents tree, transfer to children / parent / siblings
 """
 
 from agent.context import AgentResult, ExecutionContext, PendingToolCall, ToolConfirmation
