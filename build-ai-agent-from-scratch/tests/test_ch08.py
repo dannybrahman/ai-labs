@@ -154,6 +154,53 @@ def test_sandbox_is_killed_even_when_the_run_crashes(sandboxes):
     assert sandboxes[0].killed
 
 
+def test_concurrent_runs_never_exceed_the_sandbox_limit(monkeypatch, sandboxes):
+    monkeypatch.setattr(code_execution, "MAX_CONCURRENT_SANDBOXES", 3)
+    monkeypatch.setattr(code_execution, "_slots", {})
+    open_now, peak = [0], [0]
+    real_create = code_execution.create_sandbox
+
+    def counting_create(timeout=code_execution.SANDBOX_TIMEOUT):
+        open_now[0] += 1
+        peak[0] = max(peak[0], open_now[0])
+        box = real_create(timeout)
+        original_kill = box.kill
+        box.kill = lambda: (original_kill(), open_now.__setitem__(0, open_now[0] - 1))
+        return box
+
+    monkeypatch.setattr(code_execution, "create_sandbox", counting_create)
+
+    class SlowLlm(ScriptedLlm):
+        async def generate(self, request):
+            await asyncio.sleep(0.01)
+            return await super().generate(request)
+
+    async def go():
+        agents = [Agent(model=SlowLlm(say("ok")), code_execution="e2b") for _ in range(10)]
+        return await asyncio.gather(*(a.run("q") for a in agents))
+
+    results = asyncio.run(go())
+    assert all(r.output == "ok" for r in results)
+    assert len(sandboxes) == 10 and peak[0] <= 3 and open_now[0] == 0
+
+
+def test_failed_setup_releases_its_slot(monkeypatch):
+    monkeypatch.setattr(code_execution, "MAX_CONCURRENT_SANDBOXES", 1)
+    monkeypatch.setattr(code_execution, "_slots", {})
+
+    def refuse(timeout=None):
+        raise RuntimeError("429: Rate limit exceeded")
+
+    monkeypatch.setattr(code_execution, "create_sandbox", refuse)
+
+    async def go():
+        for _ in range(2):  # with a leaked slot the second run would wait forever
+            with pytest.raises(RuntimeError, match="429"):
+                await asyncio.wait_for(Agent(model=ScriptedLlm(say("x")), code_execution="e2b").run("q"), 1)
+
+    asyncio.run(go())
+
+
 def test_callers_sandbox_is_reused_and_not_killed(sandboxes):
     mine = FakeSandbox()
     ctx = ExecutionContext(code_env=mine)

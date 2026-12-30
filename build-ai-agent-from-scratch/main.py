@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
@@ -199,6 +200,18 @@ def summarize(runs: list[dict[str, list]], problems: list[dict]) -> dict[str, di
             "accuracy_with_file_problems": (
                 sum(r["correct"] for r in with_file) / len(with_file) if with_file else None
             ),
+            # Ch10: GAIA's official scorer (more lenient on formatting) and how often each tool ran
+            "accuracy_official": (
+                sum(bool(r.get("correct_official")) for r in rows) / len(rows)
+                if rows and all("correct_official" in r for r in rows) else None
+            ),
+            "tool_calls_per_problem": {
+                name: total / len(rows)
+                for name, total in sorted(
+                    sum((Counter(r.get("tools_used") or {}) for r in rows), Counter()).items(),
+                    key=lambda kv: -kv[1],
+                )
+            } if rows else {},
         }
     return summary
 
@@ -213,6 +226,10 @@ def print_summary(summary: dict[str, dict], cost_usd: float, seconds: float) -> 
         print(f"  no-file subset {pct(s['accuracy_without_file_problems'])}   "
               f"file subset {pct(s.get('accuracy_with_file_problems'))}")
         print(f"  judged solvable {s['judged_solvable']:.1f}   errors {s['errors']:.1f}   mean steps {steps}")
+        if s.get("accuracy_official") is not None:
+            print(f"  official GAIA scorer {s['accuracy_official']:.0%}")
+        if s.get("tool_calls_per_problem"):
+            print("  tool calls/problem " + ", ".join(f"{n} {v:.1f}" for n, v in s["tool_calls_per_problem"].items()))
     print(f"\ncost ${cost_usd:.4f}   time {seconds:.0f}s")
 
 

@@ -17,6 +17,11 @@ Changes from the book:
   - upload_file is Listing 8.25 (checks the local path first).
   - The E2B SDK is synchronous; every sandbox call goes through asyncio.to_thread so one agent's
     sandbox doesn't block the other problems running concurrently in the GAIA eval.
+  - At most MAX_CONCURRENT_SANDBOXES sandboxes are open at once (per event loop). E2B's free plan
+    refuses more than 10 concurrent sandboxes with a 429; the first `--code` GAIA run lost 29 of
+    60 problems to that before any LLM call. Runs wait for a free slot instead.
+    Caveat: an agent holds its slot while it waits on an AgentTool sub-agent; if both use code
+    execution and every slot is held by a waiting parent, they deadlock. Keep nesting shallow.
 """
 
 from __future__ import annotations
@@ -29,9 +34,21 @@ from agent.context import ExecutionContext
 from agent.tools.base import tool
 
 SANDBOX_TIMEOUT = 300           # seconds the sandbox lives (Listing 8.12); E2B kills it after that
+MAX_CONCURRENT_SANDBOXES = 8    # E2B free plan allows 10; leave headroom for notebooks running alongside
 MAX_OUTPUT_CHARS = 20_000       # cap on one tool result, so a huge print can't flood the context
 BINARY_FORMATS = ("png", "jpeg", "pdf", "svg", "html", "javascript")
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")  # E2B tracebacks are colored for terminals
+
+
+_slots: dict = {}  # event loop -> Semaphore (a Semaphore is bound to the loop it is first used on)
+
+
+def sandbox_slots() -> asyncio.Semaphore:
+    """The semaphore limiting open sandboxes for the running event loop."""
+    loop = asyncio.get_running_loop()
+    if loop not in _slots:
+        _slots[loop] = asyncio.Semaphore(MAX_CONCURRENT_SANDBOXES)
+    return _slots[loop]
 
 
 def create_sandbox(timeout: int = SANDBOX_TIMEOUT):

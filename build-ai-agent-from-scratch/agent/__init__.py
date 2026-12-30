@@ -30,6 +30,9 @@ ch09  workflows/              SequentialWorkflow, ParallelWorkflow, LoopWorkflow
       tools/agent_tool.py     AgentTool: call an agent as a tool (isolated context)
       transfer.py             transfer_to_agent tool
       context.py, agent.py    + sub_agents tree, transfer to children / parent / siblings
+ch10  eval/judge.py           LLM-as-judge with structured verdicts, Overall Pass Rate
+      eval/gaia.py            + official GAIA scorer, tools used per problem
+      tools/file_tools.py     + read_file reads .docx (a gap found by error analysis)
 """
 
 from agent.context import AgentResult, ExecutionContext, PendingToolCall, ToolConfirmation

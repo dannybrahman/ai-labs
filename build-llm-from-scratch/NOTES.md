@@ -13,7 +13,7 @@ Log questions, surprises, and "what if" ideas as you go. The best ones become st
 
 ### Ch 2 — Text data
 
-- Bug found in my `notebook.ipynb` `SimpleTokenizerV2`: it mutates the caller's `vocab` and assigns `<|unk|>` twice, leaving holes in the IDs. Creating it twice makes the first tokenizer unable to decode. See `experiments.ipynb` E2; fixed in `llm/data.py`.
+- Bug found in my original hand-pasted `SimpleTokenizerV2` (notebook since rewritten): it mutates the caller's `vocab` and assigns `<|unk|>` twice, leaving holes in the IDs. Creating it twice makes the first tokenizer unable to decode. See `experiments.ipynb` E2; fixed in `llm/data.py`.
 - Word-level decode is lossy for whitespace (`"It's` becomes `" It' s`). BPE round-trips exactly.
 
 ### Ch 3 — Attention

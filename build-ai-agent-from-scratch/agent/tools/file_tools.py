@@ -70,7 +70,7 @@ def list_files(path: str = ".") -> str:
 
 
 def read_file(file_path: str, start_line: int = 1, end_line: int = -1) -> str:
-    """Read file content. Supports txt, py, json, md, csv, xlsx."""
+    """Read file content. Supports txt, py, json, md, csv, xlsx, docx."""
     path = Path(file_path)
     if not path.exists():
         return f"File not found: {file_path}"
@@ -82,6 +82,8 @@ def read_file(file_path: str, start_line: int = 1, end_line: int = -1) -> str:
         return _read_csv(file_path)
     elif ext in SPREADSHEET_EXTENSIONS:
         return _read_excel(file_path)
+    elif ext == '.docx':
+        return _read_docx(file_path, start_line, end_line)
     else:
         # Unknown types are tried as text; binary files raise, and act() turns that into an error result
         return _read_text_file(file_path, start_line, end_line)
@@ -111,6 +113,29 @@ def _read_text_file(file_path: str, start_line: int, end_line: int) -> str:
     return '\n'.join(
         f"{i:4d} | {line.rstrip()}"
         for i, line in enumerate(lines[start_idx:end_idx], start=start_line)
+    )
+
+
+def _read_docx(file_path: str, start_line: int, end_line: int) -> str:
+    """Word documents, one paragraph per numbered line (not in the book; added in ch10).
+
+    The ch10 error analysis found a GAIA problem with a .docx attachment that the agent called
+    "unsolvable" in 11 of 12 runs, because read_file decoded the zip as text and raised.
+    A .docx is a zip of XML: paragraphs are <w:p>, their text runs are <w:t>. Stdlib only.
+    Tables come out as one paragraph per cell; formatting, images and headers are dropped."""
+    import zipfile
+    import xml.etree.ElementTree as ET
+
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    with zipfile.ZipFile(file_path) as zf:
+        root = ET.fromstring(zf.read("word/document.xml"))
+    paragraphs = ["".join(t.text or "" for t in p.iter(f"{{{ns['w']}}}t")) for p in root.iter(f"{{{ns['w']}}}p")]
+    paragraphs = [p for p in paragraphs if p.strip()]
+
+    start_idx = max(0, start_line - 1)
+    end_idx = len(paragraphs) if end_line == -1 else min(end_line, len(paragraphs))
+    return '\n'.join(
+        f"{i:4d} | {text}" for i, text in enumerate(paragraphs[start_idx:end_idx], start=start_line)
     )
 
 

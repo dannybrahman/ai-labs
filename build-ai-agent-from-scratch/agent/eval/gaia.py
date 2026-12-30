@@ -7,9 +7,19 @@ Kept close to the book's `scratch_agents/eval/gaia.py`.
 ch04 adds `evaluate_gaia_agent_single`: the same problems, but solved by the ReAct Agent with tools.
 ch05 adds attachments: with `files_dir`, the question tells the agent where its attached file is
 (Listing 5.22), so file tools can open it.
+ch10 adds measurement fixes:
+  - gaia_scorer: GAIA's official scoring rule, recorded as `correct_official` next to the book's
+    exact-match `correct`. Exact match counts "$1,000" vs "1000" or "Paris." vs "Paris" as wrong;
+    the leaderboard doesn't. `correct` stays the headline number so old runs remain comparable;
+    `python main.py rescore` adds the official number to saved runs.
+  - tools_used: how many times each tool was called, per problem, so a run shows whether a new
+    tool was actually used (not just whether accuracy moved)
 """
 
 import asyncio
+import re
+import string
+from collections import Counter
 
 from litellm import acompletion
 from pydantic import BaseModel
@@ -55,6 +65,67 @@ def is_correct(prediction: str | None, answer: str) -> bool:
     return prediction.strip().lower() == answer.strip().lower()
 
 
+# --- GAIA's official scorer (from the GAIA leaderboard's scorer.py) --------------------------------
+
+def normalize_number_str(number_str: str) -> float:
+    """'$1,000' -> 1000.0. Anything that still isn't a number becomes inf (never equal)."""
+    for char in ["$", "%", ","]:
+        number_str = number_str.replace(char, "")
+    try:
+        return float(number_str)
+    except ValueError:
+        return float("inf")
+
+
+def split_string(s: str, char_list: tuple = (",", ";")) -> list[str]:
+    return re.split(f"[{''.join(char_list)}]", s)
+
+
+def normalize_str(input_str: str, remove_punct: bool = True) -> str:
+    """Lowercase, drop all whitespace, and (by default) all punctuation."""
+    no_spaces = re.sub(r"\s", "", input_str)
+    if remove_punct:
+        return no_spaces.lower().translate(str.maketrans("", "", string.punctuation))
+    return no_spaces.lower()
+
+
+def _is_float(element) -> bool:
+    try:
+        float(element)
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def gaia_scorer(model_answer: str | None, ground_truth: str) -> bool:
+    """The leaderboard's rule. The *ground truth's* shape decides how to compare:
+    a number -> compare as numbers; contains ',' or ';' -> compare element by element (same length);
+    otherwise -> compare normalized strings."""
+    if model_answer is None:
+        model_answer = "None"
+    if _is_float(ground_truth):
+        return normalize_number_str(model_answer) == float(ground_truth)
+    if any(char in ground_truth for char in [",", ";"]):
+        gt_elems = split_string(ground_truth)
+        ma_elems = split_string(model_answer)
+        if len(gt_elems) != len(ma_elems):
+            return False
+        for ma_elem, gt_elem in zip(ma_elems, gt_elems):
+            if _is_float(gt_elem):
+                if normalize_number_str(ma_elem) != float(gt_elem):
+                    return False
+            elif normalize_str(ma_elem, remove_punct=False) != normalize_str(gt_elem, remove_punct=False):
+                return False
+        return True
+    return normalize_str(model_answer) == normalize_str(ground_truth)
+
+
+def tools_used(context) -> dict[str, int]:
+    """Tool name -> number of calls in a run (final_answer and transfers included)."""
+    from agent.types import ToolCall
+    return dict(Counter(c.name for e in context.events for c in e.content if isinstance(c, ToolCall)))
+
+
 async def solve_problem(model: str, question: str) -> GaiaOutput:
     """One LLM call, no tools. A refusal or empty content becomes 'unsolvable' rather than a crash."""
     provider = get_provider(model)
@@ -89,6 +160,7 @@ async def evaluate_gaia_single(problem: dict, model: str) -> dict:
             "task_id": problem["task_id"],
             "model": model,
             "correct": is_correct(output.final_answer, problem["Final answer"]),
+            "correct_official": gaia_scorer(output.final_answer, problem["Final answer"]),
             "is_solvable": output.is_solvable,
             "prediction": output.final_answer,
             "answer": problem["Final answer"],
@@ -144,6 +216,7 @@ async def evaluate_gaia_agent_single(
                 "answer": problem["Final answer"],
                 "error": "Agent did not return a final GaiaOutput",
                 "steps": result.context.current_step,
+                "tools_used": tools_used(result.context),
             }
         if not isinstance(output, GaiaOutput):
             output = GaiaOutput.model_validate(output)
@@ -152,11 +225,13 @@ async def evaluate_gaia_agent_single(
             "task_id": problem["task_id"],
             "model": model,
             "correct": is_correct(output.final_answer, problem["Final answer"]),
+            "correct_official": gaia_scorer(output.final_answer, problem["Final answer"]),
             "is_solvable": output.is_solvable,
             "prediction": output.final_answer,
             "answer": problem["Final answer"],
             "unsolvable_reason": output.unsolvable_reason,
             "steps": result.context.current_step,
+            "tools_used": tools_used(result.context),
         }
     except Exception as e:
         return {

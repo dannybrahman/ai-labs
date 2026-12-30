@@ -157,10 +157,19 @@ class Agent:
                 from agent.transfer import create_transfer_tool
                 context.transfer_tools[self.name] = create_transfer_tool(targets)
 
-        # Ch08: a fresh sandbox per run, unless the caller's context already has one
+        # Ch08: a fresh sandbox per run, unless the caller's context already has one.
+        # A slot is held from before creation until after the kill (E2B limits concurrent sandboxes).
         created_sandbox = False
+        slot = None
         if self.code_execution == "e2b" and context.code_env is None:
-            await self._setup_code_env(context)
+            from agent.tools import code_execution
+            slot = code_execution.sandbox_slots()
+            await slot.acquire()
+            try:
+                await self._setup_code_env(context)
+            except BaseException:
+                slot.release()
+                raise
             created_sandbox = True
 
         try:
@@ -209,6 +218,8 @@ class Agent:
             # ends here, so sandbox state (variables, files) does not survive into the resumed run.
             if created_sandbox and context.code_env is not None:
                 await self._kill_code_env(context)
+            if slot is not None:
+                slot.release()
 
     async def step(self, context: ExecutionContext, verbose: bool = False) -> AgentResult | None:
         """One think-act cycle: ask the LLM, record its response, run any tools it requested.
