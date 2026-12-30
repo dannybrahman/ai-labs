@@ -5,7 +5,7 @@ The **same task** is solved with the **same model** and the **same business tool
 spectrum. Only the starting point changes.
 
 ```
-more control, more work                              more done for you, less control
+more control                                                       more done for you
 ──────────────────────────────────────────────────────────────────────────────────►
 from scratch  →  parts library  →  agent framework  →  harness framework  →  finished harness
 (the book)       p1: LangChain     p2: LangGraph       p3: Deep Agents        p4: OpenCode
