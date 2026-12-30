@@ -17,7 +17,6 @@ Reference code: https://github.com/shangrilar/ai-agent-from-scratch
 | 10 | Evaluating agents | ☐ |
 
 Chapter titles are approximate (from the companion repo); fix them to match your copy.
-See [NOTES.md](NOTES.md) for questions and extension ideas.
 
 ## Setup
 
@@ -43,11 +42,11 @@ Each run prints accuracy, steps, cost and time, and saves `runs/gaia/<timestamp>
 
 ## Layout
 
-Workflow details: [CLAUDE.md](CLAUDE.md).
-
 - `main.py`: CLI (`eval` = GAIA benchmark).
 - `agent/`: reusable package, filled in chapter by chapter.
 - `tests/`: invariant tests for `agent/` using a fake LLM, with no API calls (`pytest tests`).
+Chapter folders (`chXX-*/`) mostly hold the book's own code, so they're kept local and aren't in this repo.
+
 - `chXX-*/notebook.ipynb`: the book's code. Run it and predict the outputs; don't hand-type it.
 - `chXX-*/experiments.ipynb`: "what if" experiments: predict, then run, then write a takeaway.
 - `chXX-*/from_memory.md`: end-of-chapter concept recall, book closed (graded by Claude).
