@@ -10,9 +10,17 @@ Polished, self-contained projects graduate to their own repos (linked below).
 |------|--------|--------|
 | *Build a Large Language Model (From Scratch)* — Sebastian Raschka | [`build-llm-from-scratch/`](build-llm-from-scratch/) | In progress |
 
+## Experiments
+
+| Project | Folder | What it explores |
+|---------|--------|------------------|
+| Agent spectrum | [`agent-spectrum/`](agent-spectrum/) | One agent task built four ways (LangChain, LangGraph, Deep Agents, OpenCode) to see where each approach's boundaries are. Graduated (see below); this folder is the working copy |
+
 ## Graduated projects
 
-_None yet._
+| Project | Repo | Grew out of |
+|---------|------|-------------|
+| Agent spectrum | [dannybrahman/agent-spectrum](https://github.com/dannybrahman/agent-spectrum) | `agent-spectrum/`, after *Build an AI Agent (From Scratch)* |
 
 ## Setup
 
