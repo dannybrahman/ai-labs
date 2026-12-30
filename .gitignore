@@ -26,3 +26,6 @@ runs/
 # Secrets
 .env
 .env.*
+
+# Book chapter folders (mostly the book's own listings; kept local)
+ch[0-9][0-9]-*/
